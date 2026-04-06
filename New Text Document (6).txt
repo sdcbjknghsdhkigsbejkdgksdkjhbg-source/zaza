@@ -1,0 +1,713 @@
+-- ======================================================
+-- SOLO LEVELING SYSTEM (v4.7 - 100 COINS START + QUEST COINS + MANA POTION)
+-- ======================================================
+-- Changes from v4.6:
+-- • Starts with 100 coins (dynamic counter)
+-- • Every completed quest (Walk or Jump) gives +100 coins
+-- • Shop now has "Mana Potion — 200 Coins | Restores 50 Mana"
+-- • All previous features kept: low starting stats, stat cap 40, XP + leveling, 2 quests, penalty zone
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+-- ======================================================
+-- PENALTY ZONE + MIRIAPODS SCRIPT GOES HERE
+-- ======================================================
+-- PASTE YOUR ENTIRE PENALTY ZONE SCRIPT (the one you showed me) EXACTLY HERE
+-- Do NOT change anything else in the script.
+-- Make sure your code defines "penaltyZone" so the system can find it.
+-- ======================================================
+-- ======================================================
+-- CONFIG & CONSTANTS
+-- ======================================================
+local COLORS = {
+Background = Color3.fromRGB(5, 10, 28),
+Glow = Color3.fromRGB(55, 120, 255),
+Gold = Color3.fromRGB(255, 200, 45),
+Text = Color3.new(1, 1, 1),
+DarkFrame = Color3.fromRGB(18, 26, 43),
+TabActive = Color3.fromRGB(55, 120, 255),
+TabInactive = Color3.fromRGB(30, 40, 65),
+Green = Color3.fromRGB(50, 200, 80),
+Red = Color3.fromRGB(200, 60, 60),
+}
+-- Panel sizes
+local MAIN_SIDE = 6.5
+local SUB_SIDE = -6.5
+local PANEL_WIDTH, PANEL_HEIGHT = 5.6, 7.5
+local SUB_WIDTH, SUB_HEIGHT = 5.2, 7.5
+-- Stats (low start + cap)
+local MAX_STAT = 40
+local statNames = {"STR", "VIT", "INT", "PER", "AGI", "CMD"}
+local statValues = {4, 0, 0, 0, 0, 0}
+local statBonus = 20
+local statPoints = 0
+-- Currency
+local coins = 100 -- ← your requested default
+-- Base values
+local BASE_SPEED = 16
+local BASE_JUMP = 50
+local BASE_HP = 160
+local BASE_MANA = 100
+-- Per-point effects
+local STR_JUMP_PER_POINT = 1.2
+local AGI_SPEED_PER_POINT = 1.5
+local AGI_JUMP_PER_POINT = 0.4
+local VIT_HP_PER_POINT = 15
+local INT_MANA_PER_POINT = 10
+local INT_MANA_REGEN_PER_POINT = 0.5
+-- Quests + XP + Leveling + Coins
+local QUEST_RESET_TIME = 300
+local WALK_GOAL = 500
+local JUMP_GOAL = 25
+local XP_PER_QUEST = 60
+local COINS_PER_QUEST = 100 -- ← new
+local XP_TO_NEXT_BASE = 100
+local currentLevel = 2
+local currentXP = 0
+local xpToNextLevel = XP_TO_NEXT_BASE
+local walkedStuds = 0
+local jumpsDone = 0
+local walkQuestDone = false
+local jumpQuestDone = false
+local lastQuestReset = tick()
+-- Penalty
+local penaltyActive = false
+local penaltyStartTime = 0
+local lastSafePosition = Vector3.new(0, 0, 0)
+-- Live values
+local curHP, maxHP = BASE_HP, BASE_HP
+local curMana, maxMana = BASE_MANA, BASE_MANA
+-- Movement
+local MOVE_THRESHOLD = 0.5
+local BOB_HEIGHT = 0.2
+local BOB_SPEED = 1.3
+local LERP_SPEED = 0.09
+local desiredWalkSpeed = BASE_SPEED
+local desiredJumpPower = BASE_JUMP
+-- ======================================================
+-- SYSTEM MODEL + HELPERS (unchanged)
+-- ======================================================
+local systemModel = Instance.new("Model")
+systemModel.Name = "SLSystem"
+systemModel.Parent = workspace
+local function createPart(name, size, color, transparency, shape)
+local p = Instance.new("Part")
+p.Name = name
+p.Size = size
+p.Color = color
+p.Transparency = transparency or 0
+p.Anchored = true
+p.CanCollide = false
+p.CastShadow = false
+p.Shape = shape or Enum.PartType.Block
+p.Material = Enum.Material.Neon
+p.Parent = systemModel
+return p
+end
+local function createLabel(parent, text, position, size, textSize, bold)
+local lbl = Instance.new("TextLabel")
+lbl.BackgroundTransparency = 1
+lbl.Text = text
+lbl.TextColor3 = COLORS.Text
+lbl.TextStrokeTransparency = 0.6
+lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+lbl.Font = bold and Enum.Font.GothamBlack or Enum.Font.GothamBold
+lbl.TextSize = textSize or 22
+lbl.Size = size
+lbl.Position = position
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+lbl.RichText = true
+lbl.TextWrapped = false
+lbl.TextTruncate = Enum.TextTruncate.AtEnd
+lbl.Parent = parent
+return lbl
+end
+local function createButton(parent, text, position, size, bgColor)
+local btn = Instance.new("TextButton")
+btn.Text = text
+btn.BackgroundColor3 = bgColor or COLORS.Glow
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 18
+btn.Size = size
+btn.Position = position
+btn.BackgroundTransparency = 0.25
+btn.BorderSizePixel = 0
+btn.AutoButtonColor = true
+btn.Parent = parent
+return btn
+end
+local function makeBar(parent, yPos, height, fillColor, bgColor)
+local bg = Instance.new("Frame")
+bg.BackgroundColor3 = bgColor or Color3.fromRGB(30,30,50)
+bg.BackgroundTransparency = 0.3
+bg.BorderSizePixel = 0
+bg.Position = UDim2.new(0,0,yPos,0)
+bg.Size = UDim2.new(1,0,height,0)
+bg.Parent = parent
+local fill = Instance.new("Frame")
+fill.BackgroundColor3 = fillColor
+fill.BackgroundTransparency = 0.15
+fill.BorderSizePixel = 0
+fill.Position = UDim2.new(0,0,0,0)
+fill.Size = UDim2.new(1,0,1,0)
+fill.Parent = bg
+return bg, fill
+end
+-- ======================================================
+-- PANEL CREATION (Main + Sub) [unchanged]
+-- ======================================================
+local panel = createPart("Panel", Vector3.new(PANEL_WIDTH, PANEL_HEIGHT, 0.09), COLORS.Background, 0.04)
+local frameTop = createPart("FrameTop", Vector3.new(PANEL_WIDTH+0.3,0.09,0.12), COLORS.Glow, 0.15)
+local frameBottom = createPart("FrameBottom", Vector3.new(PANEL_WIDTH+0.3,0.09,0.12), COLORS.Glow, 0.15)
+local frameLeft = createPart("FrameLeft", Vector3.new(0.09,PANEL_HEIGHT+0.3,0.12), COLORS.Glow, 0.15)
+local frameRight = createPart("FrameRight", Vector3.new(0.09,PANEL_HEIGHT+0.3,0.12), COLORS.Glow, 0.15)
+local cornerOffsets = {
+Vector3.new(PANEL_WIDTH/2+0.05, PANEL_HEIGHT/2+0.05, 0),
+Vector3.new(-PANEL_WIDTH/2-0.05, PANEL_HEIGHT/2+0.05, 0),
+Vector3.new(PANEL_WIDTH/2+0.05, -PANEL_HEIGHT/2-0.05, 0),
+Vector3.new(-PANEL_WIDTH/2-0.05, -PANEL_HEIGHT/2-0.05, 0),
+}
+local corners = {}
+for i = 1,4 do corners[i] = createPart("Corner"..i, Vector3.new(0.25,0.25,0.25), COLORS.Gold, 0, Enum.PartType.Ball) end
+local function updateMainLayout(cf)
+panel.CFrame = cf
+frameTop.CFrame = cf * CFrame.new(0, PANEL_HEIGHT/2+0.05, 0)
+frameBottom.CFrame = cf * CFrame.new(0, -PANEL_HEIGHT/2-0.05, 0)
+frameLeft.CFrame = cf * CFrame.new(-PANEL_WIDTH/2-0.05, 0, 0)
+frameRight.CFrame = cf * CFrame.new(PANEL_WIDTH/2+0.05, 0, 0)
+for i, c in ipairs(corners) do c.CFrame = cf * CFrame.new(cornerOffsets[i]) end
+end
+local subPanel = createPart("SubPanel", Vector3.new(SUB_WIDTH, SUB_HEIGHT, 0.09), COLORS.Background, 0.04)
+local subFrameTop = createPart("SubFrameTop", Vector3.new(SUB_WIDTH+0.3,0.09,0.12), COLORS.Glow, 0.15)
+local subFrameBottom = createPart("SubFrameBottom", Vector3.new(SUB_WIDTH+0.3,0.09,0.12), COLORS.Glow, 0.15)
+local subFrameLeft = createPart("SubFrameLeft", Vector3.new(0.09,SUB_HEIGHT+0.3,0.12), COLORS.Glow, 0.15)
+local subFrameRight = createPart("SubFrameRight", Vector3.new(0.09,SUB_HEIGHT+0.3,0.12), COLORS.Glow, 0.15)
+local subCornerOffsets = {
+Vector3.new(SUB_WIDTH/2+0.05, SUB_HEIGHT/2+0.05, 0),
+Vector3.new(-SUB_WIDTH/2-0.05, SUB_HEIGHT/2+0.05, 0),
+Vector3.new(SUB_WIDTH/2+0.05, -SUB_HEIGHT/2-0.05, 0),
+Vector3.new(-SUB_WIDTH/2-0.05, -SUB_HEIGHT/2-0.05, 0),
+}
+local subCorners = {}
+for i = 1,4 do subCorners[i] = createPart("SubCorner"..i, Vector3.new(0.25,0.25,0.25), COLORS.Gold, 0, Enum.PartType.Ball) end
+local subPanelParts = {subPanel, subFrameTop, subFrameBottom, subFrameLeft, subFrameRight}
+for _, c in ipairs(subCorners) do table.insert(subPanelParts, c) end
+local subOrigTrans = {}
+for _, p in ipairs(subPanelParts) do subOrigTrans[p] = p.Transparency end
+local subSurfaceGui
+local subPanelOpen = false
+local currentOpenTab = nil
+local tabButtons = {}
+local function setSubVisible(visible)
+for _, p in ipairs(subPanelParts) do
+p.Transparency = visible and (subOrigTrans[p] or 0) or 1
+end
+if subSurfaceGui then subSurfaceGui.Enabled = visible end
+end
+local function closeSubPanel()
+setSubVisible(false)
+subPanelOpen = false
+currentOpenTab = nil
+for _, b in ipairs(tabButtons) do b.BackgroundColor3 = COLORS.TabInactive end
+end
+local subCurrentPos = Vector3.new(0,0,0)
+local function updateSubLayout(rootCF)
+local t = tick()
+local bob = math.sin(t * BOB_SPEED) * BOB_HEIGHT
+local target = rootCF:PointToWorldSpace(Vector3.new(SUB_SIDE, 3.2 + bob, -1))
+subCurrentPos = subCurrentPos:Lerp(target, LERP_SPEED)
+local subCF = CFrame.lookAt(subCurrentPos, rootCF.Position + Vector3.new(0,1.5,0))
+subPanel.CFrame = subCF
+subFrameTop.CFrame = subCF * CFrame.new(0, SUB_HEIGHT/2+0.05, 0)
+subFrameBottom.CFrame = subCF * CFrame.new(0, -SUB_HEIGHT/2-0.05, 0)
+subFrameLeft.CFrame = subCF * CFrame.new(-SUB_WIDTH/2-0.05, 0, 0)
+subFrameRight.CFrame = subCF * CFrame.new(SUB_WIDTH/2+0.05, 0, 0)
+for i, c in ipairs(subCorners) do c.CFrame = subCF * CFrame.new(subCornerOffsets[i]) end
+end
+subSurfaceGui = Instance.new("SurfaceGui")
+subSurfaceGui.Name = "SubPanelUI"
+subSurfaceGui.Adornee = subPanel
+subSurfaceGui.Face = Enum.NormalId.Front
+subSurfaceGui.AlwaysOnTop = true
+subSurfaceGui.LightInfluence = 0
+subSurfaceGui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+subSurfaceGui.PixelsPerStud = 50
+subSurfaceGui.CanvasSize = Vector2.new(520, 750)
+subSurfaceGui.Enabled = false
+subSurfaceGui.Parent = subPanel
+local subTitleLabel = Instance.new("TextLabel")
+subTitleLabel.BackgroundColor3 = COLORS.DarkFrame
+subTitleLabel.BackgroundTransparency = 0.2
+subTitleLabel.BorderSizePixel = 0
+subTitleLabel.Size = UDim2.new(0.9,0,0.09,0)
+subTitleLabel.Position = UDim2.new(0.05,0,0.01,0)
+subTitleLabel.TextColor3 = COLORS.Text
+subTitleLabel.Font = Enum.Font.GothamBlack
+subTitleLabel.TextSize = 26
+subTitleLabel.TextXAlignment = Enum.TextXAlignment.Center
+subTitleLabel.TextYAlignment = Enum.TextYAlignment.Center
+subTitleLabel.RichText = true
+subTitleLabel.Parent = subSurfaceGui
+local subBodyLabel = Instance.new("TextLabel")
+subBodyLabel.BackgroundTransparency = 1
+subBodyLabel.Size = UDim2.new(0.9,0,0.87,0)
+subBodyLabel.Position = UDim2.new(0.05,0,0.11,0)
+subBodyLabel.TextColor3 = COLORS.Text
+subBodyLabel.Font = Enum.Font.GothamBold
+subBodyLabel.TextSize = 17
+subBodyLabel.TextXAlignment = Enum.TextXAlignment.Left
+subBodyLabel.TextYAlignment = Enum.TextYAlignment.Top
+subBodyLabel.TextWrapped = true
+subBodyLabel.RichText = true
+subBodyLabel.Parent = subSurfaceGui
+setSubVisible(false)
+-- ======================================================
+-- QUEST + SHOP UI
+-- ======================================================
+local function buildQuestBody()
+local walkProgress = math.min(walkedStuds, WALK_GOAL)
+local walkFilled = math.floor((walkProgress / WALK_GOAL) * 10)
+local walkBar = string.rep("█", walkFilled) .. string.rep("░", 10 - walkFilled)
+local jumpFilled = math.floor((jumpsDone / JUMP_GOAL) * 10)
+local jumpBar = string.rep("█", jumpFilled) .. string.rep("░", 10 - jumpFilled)
+local timeLeft = math.max(0, QUEST_RESET_TIME - (tick() - lastQuestReset))
+local minLeft = math.floor(timeLeft / 60)
+local secLeft = math.floor(timeLeft % 60)
+local timerStr = string.format("<font color='#aaaaaa'>Resets in %02d:%02d</font>", minLeft, secLeft)
+return string.format(
+"<font color='#ffdd55'>[ DAILY QUESTS ]</font>\n\n"..
+"<font color='#ffffff'>Walk %d Studs</font>\n"..
+"Progress: %.0f / %d\n"..
+"%s %s\n\n"..
+"<font color='#ffffff'>Jump %d Times</font>\n"..
+"Progress: %d / %d\n"..
+"%s %s\n\n"..
+"%s\n\n"..
+"<font color='#aaaaaa'>Each quest: +1 Stat Point + 60 XP + 100 Coins</font>",
+WALK_GOAL, walkedStuds, WALK_GOAL, walkBar, walkQuestDone and "<font color='#50c850'>✔</font>" or "",
+JUMP_GOAL, jumpsDone, JUMP_GOAL, jumpBar, jumpQuestDone and "<font color='#50c850'>✔</font>" or "",
+timerStr
+)
+end
+local function buildShopBody()
+return string.format(
+"<font color='#ffdd55'>Mana Potion</font> — 200 Coins\nRestores 50 Mana\n\n"..
+"<font color='#ffdd55'>Health Potion</font> — 50 Coins\nRestores 50 HP\n\n"..
+"<font color='#ffdd55'>Stat Reset</font> — 500 Coins\nResets all attributes\n\n"..
+"<font color='#aaaaaa'>You have: %d Coins</font>",
+coins
+)
+end
+local TAB_CONTENT = {
+Quest = { title = "QUESTS", body = nil },
+Inventory = { title = "INVENTORY", body = "<font color='#aaddff'>[ WEAPONS ]</font>\n— Empty —\n\n<font color='#aaddff'>[ ARMOR ]</font>\n— Empty —\n\n<font color='#aaddff'>[ CONSUMABLES ]</font>\n— Empty —\n\n<font color='#aaaaaa'>Defeat enemies to collect items.</font>" },
+Shop = { title = "SHOP", body = nil },
+Abilities = { title = "ABILITIES", body = "<font color='#cc88ff'>[ PASSIVE ]</font>\nStealth — Hidden from monsters below your level\n\n<font color='#cc88ff'>[ ACTIVE ]</font>\n— None unlocked —\n\n<font color='#cc88ff'>[ ULTIMATE ]</font>\n— None unlocked —\n\n<font color='#aaaaaa'>Level up to unlock abilities.</font>" },
+}
+local function openSubPanel(tabName)
+local data = TAB_CONTENT[tabName]
+if not data then return end
+subTitleLabel.Text = data.title
+if tabName == "Quest" then
+subBodyLabel.Text = buildQuestBody()
+elseif tabName == "Shop" then
+subBodyLabel.Text = buildShopBody()
+else
+subBodyLabel.Text = data.body
+end
+setSubVisible(true)
+subPanelOpen = true
+currentOpenTab = tabName
+end
+-- ======================================================
+-- MAIN SURFACE GUI
+-- ======================================================
+local surfaceGui = Instance.new("SurfaceGui")
+surfaceGui.Name = "PanelUI"
+surfaceGui.Adornee = panel
+surfaceGui.Face = Enum.NormalId.Front
+surfaceGui.AlwaysOnTop = true
+surfaceGui.LightInfluence = 0
+surfaceGui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+surfaceGui.PixelsPerStud = 50
+surfaceGui.CanvasSize = Vector2.new(560, 750)
+surfaceGui.Parent = panel
+local statusBox = Instance.new("Frame")
+statusBox.BackgroundColor3 = COLORS.DarkFrame
+statusBox.BackgroundTransparency = 0.3
+statusBox.BorderSizePixel = 0
+statusBox.Position = UDim2.new(0.05,0,0.02,0)
+statusBox.Size = UDim2.new(0.9,0,0.175,0)
+statusBox.Parent = surfaceGui
+createLabel(statusBox, "STATUS", UDim2.new(0,10,0,5), UDim2.new(0.55,0,0.28,0), 24, true)
+createLabel(statusBox, "NAME: <font color='#aaddff'>SUNG JIN-WOO</font>", UDim2.new(0,10,0.28,0), UDim2.new(0.9,0,0.24,0), 16, true)
+createLabel(statusBox, "JOB: <font color='#cccccc'>NONE</font>", UDim2.new(0,10,0.52,0), UDim2.new(0.9,0,0.22,0), 16, true)
+createLabel(statusBox, "TITLE: <font color='#cccccc'>NONE</font>", UDim2.new(0,10,0.76,0), UDim2.new(0.9,0,0.22,0), 16, true)
+local levelNum = createLabel(statusBox, tostring(currentLevel), UDim2.new(0.80,0,0,0), UDim2.new(0.18,0,0.55,0), 60, true)
+levelNum.TextXAlignment = Enum.TextXAlignment.Center
+local levelLbl = createLabel(statusBox, "LEVEL", UDim2.new(0.78,0,0.60,0), UDim2.new(0.22,0,0.3,0), 14)
+levelLbl.TextXAlignment = Enum.TextXAlignment.Center
+local hpBox = Instance.new("Frame")
+hpBox.BackgroundColor3 = COLORS.DarkFrame
+hpBox.BackgroundTransparency = 0.3
+hpBox.BorderSizePixel = 0
+hpBox.Position = UDim2.new(0.05,0,0.202,0)
+hpBox.Size = UDim2.new(0.9,0,0.135,0)
+hpBox.Parent = surfaceGui
+local hpLabel = createLabel(hpBox, "", UDim2.new(0,8,0.04,0), UDim2.new(0.9,0,0.22,0), 16)
+local _, hpFill = makeBar(hpBox, 0.27, 0.18, Color3.fromRGB(200,50,50), Color3.fromRGB(60,20,20))
+local manaLabel = createLabel(hpBox, "", UDim2.new(0,8,0.49,0), UDim2.new(0.9,0,0.22,0), 16)
+local _, manaFill = makeBar(hpBox, 0.72, 0.18, Color3.fromRGB(50,80,220), Color3.fromRGB(20,30,80))
+local function refreshHP()
+hpLabel.Text = string.format("<font color='#ff5555'>HP</font> %d/%d", math.floor(curHP), math.floor(maxHP))
+hpFill.Size = UDim2.new(math.clamp(curHP/maxHP,0,1), 0, 1, 0)
+end
+local function refreshMana()
+manaLabel.Text = string.format("<font color='#5599ff'>MANA</font> %d/%d", math.floor(curMana), math.floor(maxMana))
+manaFill.Size = UDim2.new(math.clamp(curMana/maxMana,0,1), 0, 1, 0)
+end
+local xpRow = Instance.new("Frame")
+xpRow.BackgroundColor3 = COLORS.DarkFrame
+xpRow.BackgroundTransparency = 0.3
+xpRow.BorderSizePixel = 0
+xpRow.Position = UDim2.new(0.05,0,0.342,0)
+xpRow.Size = UDim2.new(0.9,0,0.038,0)
+xpRow.Parent = surfaceGui
+local xpLabel = createLabel(xpRow, "", UDim2.new(0,8,0.1,0), UDim2.new(0.95,0,0.82,0), 14)
+local function refreshXPLabel()
+xpLabel.Text = string.format("XP: %d / %d", currentXP, xpToNextLevel)
+end
+local spBox = Instance.new("Frame")
+spBox.BackgroundColor3 = COLORS.DarkFrame
+spBox.BackgroundTransparency = 0.2
+spBox.BorderSizePixel = 0
+spBox.Position = UDim2.new(0.05,0,0.386,0)
+spBox.Size = UDim2.new(0.9,0,0.048,0)
+spBox.Parent = surfaceGui
+local spLabel = createLabel(spBox, "", UDim2.new(0,8,0.1,0), UDim2.new(0.95,0,0.82,0), 15, true)
+local function refreshSPLabel()
+spLabel.Text = statPoints > 0 and string.format("<font color='#50c850'>⬡ STAT POINTS: %d — spend below!</font>", statPoints) or "<font color='#555555'>⬡ STAT POINTS: 0 (complete quests to earn)</font>"
+end
+createLabel(surfaceGui, "ATTRIBUTES", UDim2.new(0.05,0,0.438,0), UDim2.new(0.6,0,0.042,0), 16, true)
+local statLabels = {}
+local plusBtns = {}
+local function updateMaxStats()
+maxHP = BASE_HP + statValues[2] * VIT_HP_PER_POINT
+maxMana = BASE_MANA + statValues[3] * INT_MANA_PER_POINT
+curHP = math.min(curHP, maxHP)
+curMana = math.min(curMana, maxMana)
+end
+local function applyAllStatEffects()
+desiredWalkSpeed = BASE_SPEED + statValues[5] * AGI_SPEED_PER_POINT
+desiredJumpPower = BASE_JUMP + statValues[1] * STR_JUMP_PER_POINT + statValues[5] * AGI_JUMP_PER_POINT
+end
+local function refreshAllStatLabels()
+local hints = {
+"<font color='#ffaa77'>(+Jump)</font>",
+"<font color='#55ff77'>(+HP & DR)</font>",
+"<font color='#55aaff'>(+Mana)</font>",
+"<font color='#ff77ff'>(+Crit)</font>",
+"<font color='#ffff77'>(+Speed & Jump)</font>",
+"<font color='#77ffff'>(-Cooldown)</font>"
+}
+for i = 1, #statNames do
+statLabels[i].Text = string.format(
+"%s: %03d / %d <font color='#aaaaff'>(+%d)</font> %s",
+statNames[i], statValues[i], MAX_STAT, statBonus, hints[i]
+)
+local atMax = statValues[i] >= MAX_STAT
+plusBtns[i].BackgroundColor3 = atMax and Color3.fromRGB(80,80,80) or (statPoints > 0 and COLORS.Glow or Color3.fromRGB(35,35,55))
+plusBtns[i].BackgroundTransparency = atMax and 0.7 or (statPoints > 0 and 0.25 or 0.55)
+plusBtns[i].Text = atMax and "MAX" or "+"
+end
+end
+for i, stat in ipairs(statNames) do
+local y = 0.482 + (i-1)*0.062
+statLabels[i] = createLabel(surfaceGui, "", UDim2.new(0.05,0,y,0), UDim2.new(0.68,0,0.056,0), 15)
+local pb = createButton(surfaceGui, "+", UDim2.new(0.79,0,y,0), UDim2.new(0.13,0,0.052,0), Color3.fromRGB(35,35,55))
+pb.TextSize = 20
+pb.BackgroundTransparency = 0.55
+plusBtns[i] = pb
+pb.MouseButton1Click:Connect(function()
+if statValues[i] >= MAX_STAT or statPoints <= 0 then return end
+statPoints -= 1
+statValues[i] += 1
+if i == 2 or i == 3 then updateMaxStats() end
+applyAllStatEffects()
+refreshSPLabel()
+refreshAllStatLabels()
+refreshHP()
+refreshMana()
+end)
+end
+refreshAllStatLabels()
+updateMaxStats()
+applyAllStatEffects()
+-- Dynamic coins label (updated from your request)
+local coinsLabel = createLabel(surfaceGui, "Coins: 100", UDim2.new(0.05,0,0.855,0), UDim2.new(0.45,0,0.046,0), 17)
+local function refreshCoinsLabel()
+coinsLabel.Text = "Coins: " .. coins
+end
+-- Tab buttons
+local TAB_NAMES = {"Quest","Inventory","Shop","Abilities"}
+local TAB_START = 0.855
+local TAB_END = 0.988
+local GAP = 0.006
+local BTN_H = (TAB_END - TAB_START - GAP*(#TAB_NAMES-1)) / #TAB_NAMES
+for i, name in ipairs(TAB_NAMES) do
+local yPos = TAB_START + (i-1)*(BTN_H+GAP)
+local btn = createButton(surfaceGui, name, UDim2.new(0.55,0,yPos,0), UDim2.new(0.42,0,BTN_H,0), COLORS.TabInactive)
+btn.TextSize = 15
+btn.MouseButton1Click:Connect(function()
+if currentOpenTab == name then
+closeSubPanel()
+else
+openSubPanel(name)
+for _, b in ipairs(tabButtons) do b.BackgroundColor3 = COLORS.TabInactive end
+btn.BackgroundColor3 = COLORS.TabActive
+end
+end)
+table.insert(tabButtons, btn)
+end
+-- ======================================================
+-- PENALTY FUNCTIONS
+-- ======================================================
+local function triggerPenalty(root)
+if penaltyActive then return end
+lastSafePosition = root.Position
+if workspace:FindFirstChild("PenaltyZone") then
+local zone = workspace.PenaltyZone
+local center = zone.Position + Vector3.new(0, 10, 0)
+root.CFrame = CFrame.new(center)
+end
+penaltyActive = true
+penaltyStartTime = tick()
+end
+local function returnFromPenalty(root)
+if not penaltyActive then return end
+root.CFrame = CFrame.new(lastSafePosition)
+penaltyActive = false
+penaltyStartTime = 0
+end
+-- ======================================================
+-- LEVELING
+-- ======================================================
+local function levelUp()
+currentLevel += 1
+currentXP = currentXP - xpToNextLevel
+xpToNextLevel = math.floor(XP_TO_NEXT_BASE * currentLevel * 0.8)
+statPoints += 5
+levelNum.Text = tostring(currentLevel)
+refreshSPLabel()
+refreshAllStatLabels()
+refreshXPLabel()
+end
+-- ======================================================
+-- REST OF SCRIPT
+-- ======================================================
+local function giveStatPoints(amount)
+statPoints += amount
+refreshSPLabel()
+refreshAllStatLabels()
+end
+local isVisible = true
+local lastToggle = 0
+local originalTrans = {}
+for _, v in ipairs(systemModel:GetDescendants()) do
+if v:IsA("BasePart") then originalTrans[v] = v.Transparency end
+end
+UserInputService.InputBegan:Connect(function(input, gp)
+if gp or input.KeyCode ~= Enum.KeyCode.N then return end
+if tick() - lastToggle < 0.3 then return end
+lastToggle = tick()
+isVisible = not isVisible
+for _, v in ipairs(systemModel:GetDescendants()) do
+if v:IsA("BasePart") then
+v.Transparency = isVisible and (originalTrans[v] or 0) or 1
+end
+end
+surfaceGui.Enabled = isVisible
+if isVisible then subSurfaceGui.Enabled = subPanelOpen else subSurfaceGui.Enabled = false end
+end)
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local root = character:WaitForChild("HumanoidRootPart")
+player.CharacterAdded:Connect(function(newChar)
+character = newChar
+humanoid = newChar:WaitForChild("Humanoid")
+root = newChar:WaitForChild("HumanoidRootPart")
+updateMaxStats()
+applyAllStatEffects()
+end)
+humanoid.Died:Connect(function()
+if penaltyActive then penaltyActive = false end
+end)
+local currentPos = Vector3.new(0,0,0)
+local lastWalkPos = nil
+local lastCheckPos = nil
+local first = true
+local lastRegen = tick()
+local lastOnGround = true
+local function updateUI()
+refreshHP()
+refreshMana()
+end
+RunService.RenderStepped:Connect(function()
+if humanoid and humanoid.Parent then
+humanoid.WalkSpeed = desiredWalkSpeed
+humanoid.JumpPower = desiredJumpPower
+end
+end)
+RunService.Heartbeat:Connect(function()
+if not character or not character.Parent or not character:FindFirstChild("HumanoidRootPart") then
+character = player.Character
+if not character then return end
+humanoid = character:WaitForChild("Humanoid")
+root = character:WaitForChild("HumanoidRootPart")
+first = true
+end
+local rootCF = root.CFrame
+local pos = root.Position
+local t = tick()
+if first then
+currentPos = rootCF:PointToWorldSpace(Vector3.new(MAIN_SIDE, 3.2, -1))
+subCurrentPos = rootCF:PointToWorldSpace(Vector3.new(SUB_SIDE, 3.2, -1))
+lastWalkPos = pos
+lastCheckPos = pos
+first = false
+end
+local bob = math.sin(t * BOB_SPEED) * BOB_HEIGHT
+local target = rootCF:PointToWorldSpace(Vector3.new(MAIN_SIDE, 3.2 + bob, -1))
+currentPos = currentPos:Lerp(target, LERP_SPEED)
+updateMainLayout(CFrame.lookAt(currentPos, root.Position + Vector3.new(0,1.5,0)))
+updateSubLayout(rootCF)
+if not penaltyActive then
+lastSafePosition = pos
+end
+-- Walk quest
+if not walkQuestDone and lastWalkPos then
+local dist = (pos - lastWalkPos).Magnitude
+if dist < 50 then
+walkedStuds += dist
+if walkedStuds >= WALK_GOAL then
+walkQuestDone = true
+giveStatPoints(1)
+coins += COINS_PER_QUEST
+currentXP += XP_PER_QUEST
+if currentXP >= xpToNextLevel then levelUp() end
+refreshCoinsLabel()
+refreshXPLabel()
+end
+end
+end
+lastWalkPos = pos
+-- Jump quest
+local onGround = humanoid.FloorMaterial ~= Enum.Material.Air
+if not onGround and lastOnGround then
+if not jumpQuestDone then
+jumpsDone += 1
+if jumpsDone >= JUMP_GOAL then
+jumpQuestDone = true
+giveStatPoints(1)
+coins += COINS_PER_QUEST
+currentXP += XP_PER_QUEST
+if currentXP >= xpToNextLevel then levelUp() end
+refreshCoinsLabel()
+refreshXPLabel()
+end
+end
+end
+lastOnGround = onGround
+-- Quest reset + penalty
+if t - lastQuestReset >= QUEST_RESET_TIME then
+if not (walkQuestDone and jumpQuestDone) then
+triggerPenalty(root)
+end
+walkedStuds = 0
+jumpsDone = 0
+walkQuestDone = false
+jumpQuestDone = false
+lastQuestReset = t
+if currentOpenTab == "Quest" and subPanelOpen then
+subBodyLabel.Text = buildQuestBody()
+end
+end
+if penaltyActive and t - penaltyStartTime >= 180 then
+returnFromPenalty(root)
+end
+if subPanelOpen and lastCheckPos then
+local moved = (pos - lastCheckPos).Magnitude
+if moved > MOVE_THRESHOLD then closeSubPanel() end
+end
+lastCheckPos = pos
+if t - lastRegen >= 1 then
+curHP = math.min(curHP + 8 + statValues[2] * INT_MANA_REGEN_PER_POINT/2, maxHP)
+curMana = math.min(curMana + 5 + statValues[3] * INT_MANA_REGEN_PER_POINT, maxMana)
+updateUI()
+lastRegen = t
+end
+if math.random() < 0.1 then updateUI() end
+if currentOpenTab == "Quest" and subPanelOpen then
+subBodyLabel.Text = buildQuestBody()
+elseif currentOpenTab == "Shop" and subPanelOpen then
+subBodyLabel.Text = buildShopBody()
+end
+updateMaxStats()
+applyAllStatEffects()
+refreshXPLabel()
+end)
+refreshHP()
+refreshMana()
+refreshSPLabel()
+refreshXPLabel()
+refreshCoinsLabel()
+
+-- ======================================================
+-- EXTENSION SYSTEM (this is the only thing I added)
+-- ======================================================
+_G.SLSystem = {
+    -- Core variables you can read/write from future scripts
+    statValues = statValues,
+    statPoints = statPoints,
+    coins = coins,
+    currentLevel = currentLevel,
+    currentXP = currentXP,
+    xpToNextLevel = xpToNextLevel,
+    curHP = curHP,
+    curMana = curMana,
+    maxHP = maxHP,
+    maxMana = maxMana,
+    desiredWalkSpeed = desiredWalkSpeed,
+    desiredJumpPower = desiredJumpPower,
+    walkedStuds = walkedStuds,
+    jumpsDone = jumpsDone,
+    walkQuestDone = walkQuestDone,
+    jumpQuestDone = jumpQuestDone,
+    penaltyActive = penaltyActive,
+
+    -- Important functions you can call from future scripts
+    giveStatPoints = giveStatPoints,
+    levelUp = levelUp,
+    updateMaxStats = updateMaxStats,
+    applyAllStatEffects = applyAllStatEffects,
+    refreshCoinsLabel = refreshCoinsLabel,
+    refreshHP = refreshHP,
+    refreshMana = refreshMana,
+    refreshAllStatLabels = refreshAllStatLabels,
+    refreshSPLabel = refreshSPLabel,
+    refreshXPLabel = refreshXPLabel,
+    triggerPenalty = triggerPenalty,
+    returnFromPenalty = returnFromPenalty,
+    openSubPanel = openSubPanel,
+    closeSubPanel = closeSubPanel,
+    buildQuestBody = buildQuestBody,
+    buildShopBody = buildShopBody,
+
+    -- Ready flag
+    Loaded = true,
+    Version = "4.7"
+}
+
+print("✅ Solo Leveling System v4.7 + Extension Hook loaded!")
